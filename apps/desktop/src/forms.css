@@ -193,8 +193,11 @@ dialog .form-grid {
 }
 #toast {
   position: fixed;
+  inset: auto;
   bottom: 25px;
   left: calc(50% + 90px);
+  margin: 0;
+  border: 0;
   transform: translate(-50%, 20px);
   background: var(--primary-deep);
   color: white;
@@ -206,13 +209,34 @@ dialog .form-grid {
   z-index: 5;
   opacity: 0;
   pointer-events: none;
-  transition: 0.2s;
+  transition: opacity 0.2s, transform 0.2s, display 0.2s, overlay 0.2s;
+  transition-behavior: allow-discrete;
 }
 #toast.visible {
   opacity: 1;
   transform: translate(-50%, 0);
   pointer-events: auto;
   cursor: pointer;
+}
+@starting-style {
+  #toast.visible:popover-open {
+    opacity: 0;
+    transform: translate(-50%, 20px);
+  }
+}
+.dialog-status {
+  font-size: 13px;
+  color: var(--muted);
+}
+.dialog-status.ok {
+  color: var(--primary-strong);
+  font-weight: 500;
+}
+.dialog-status.warn {
+  color: var(--warn-text);
+}
+.dialog-error {
+  margin-top: 16px;
 }
 .label-row {
   display: flex;

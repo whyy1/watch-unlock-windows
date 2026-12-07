@@ -29,10 +29,25 @@ export async function appVersion(): Promise<string> {
   return native ? getVersion().catch(() => "") : "";
 }
 
+export type UpdateCheckResult =
+  | { kind: "update"; update: Update }
+  | { kind: "latest" }
+  | { kind: "error" };
+
+export async function checkUpdate(): Promise<UpdateCheckResult> {
+  if (!native) return { kind: "error" };
+  try {
+    const update = await check();
+    return update ? { kind: "update", update } : { kind: "latest" };
+  } catch {
+    return { kind: "error" };
+  }
+}
+
 /** A failed check is silent: it must never block or nag the app, and the user can retry. */
 export async function findUpdate(): Promise<Update | null> {
-  if (!native) return null;
-  try { return await check(); } catch { return null; }
+  const result = await checkUpdate();
+  return result.kind === "update" ? result.update : null;
 }
 
 function dialog(): HTMLDialogElement {
@@ -50,7 +65,7 @@ function bindClose(target: HTMLDialogElement): void {
 }
 
 /** Shows a found update; installing hands over to the setup program, which restarts the app. */
-export function showUpdate(update: Update, toast: (message: string) => void): void {
+export function showUpdate(update: Update): void {
   const target = dialog();
   const notes = update.body ? changelogHtml(update.body) : "<p>本次更新没有附带说明。</p>";
   target.innerHTML = `<div class="dialog-heading"><div><div class="eyebrow">UPDATE</div><h2 id="info-dialog-title">发现新版本 ${escape(update.version)}</h2></div>${closeButton()}</div>
@@ -76,31 +91,39 @@ export function showUpdate(update: Update, toast: (message: string) => void): vo
       await relaunch();
     } catch {
       install.disabled = false;
-      progress.textContent = "更新失败：下载中断或安装包签名校验未通过。请稍后重试。";
-      toast("更新没有完成，当前版本不受影响。");
+      progress.textContent = "更新失败：下载中断或安装包签名校验未通过，当前版本不受影响，请稍后重试。";
     }
   };
   target.showModal();
 }
 
 /** The changelog, the running version, and a manual update check. */
-export async function showChangelog(toast: (message: string) => void): Promise<void> {
+export async function showChangelog(): Promise<void> {
   const target = dialog();
   const version = await appVersion();
   target.innerHTML = `<div class="dialog-heading"><div><div class="eyebrow">CHANGELOG</div><h2 id="info-dialog-title">更新记录</h2></div>${closeButton()}</div>
     <p class="form-hint">当前版本 ${escape(version || "未知")}</p>
     <div class="changelog">${changelogHtml()}</div>
-    <div class="form-actions"><span class="spacer"></span><button type="button" class="button secondary" id="check-update" ${native ? "" : "disabled"}>检查更新</button></div>`;
+    <div class="form-actions"><span class="dialog-status" id="check-update-status" role="status" aria-live="polite"></span><span class="spacer"></span><button type="button" class="button secondary" id="check-update" ${native ? "" : "disabled"}>检查更新</button></div>`;
   bindClose(target);
   const button = target.querySelector<HTMLButtonElement>("#check-update")!;
+  const status = target.querySelector<HTMLElement>("#check-update-status")!;
   button.onclick = async () => {
     button.disabled = true;
     button.textContent = "正在检查…";
-    const update = await findUpdate();
-    if (update) { target.close(); showUpdate(update, toast); return; }
+    status.className = "dialog-status";
+    status.textContent = "";
+    const result = await checkUpdate();
+    if (result.kind === "update") { target.close(); showUpdate(result.update); return; }
     button.disabled = false;
     button.textContent = "检查更新";
-    toast("已经是最新版本，或暂时连不上更新服务器。");
+    if (result.kind === "latest") {
+      status.className = "dialog-status ok";
+      status.textContent = "已是最新版本。";
+    } else {
+      status.className = "dialog-status warn";
+      status.textContent = "暂时连不上更新服务器，请稍后再试。";
+    }
   };
   target.showModal();
 }

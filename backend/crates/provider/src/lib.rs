@@ -340,7 +340,10 @@ impl ICredentialProvider_Impl for WatchUnlockProvider_Impl {
             return Err(E_FAIL.into());
         }
         *lock_ok(&self.state.usage) = Some(cpus);
-        self.connect_worker()
+        if self.state.events.is_advised() {
+            self.connect_worker()?;
+        }
+        Ok(())
     }
 
     fn SetSerialization(
@@ -361,6 +364,10 @@ impl ICredentialProvider_Impl for WatchUnlockProvider_Impl {
     ) -> windows::core::Result<()> {
         if self.state.stop.load(Ordering::Acquire) { return Err(E_FAIL.into()); }
         self.state.events.advise(pcpe, upadvisecontext)?;
+        if pcpe.is_none() {
+            self.state.pause();
+            return Ok(());
+        }
         if lock_ok(&self.state.usage).is_some() { self.connect_worker()?; }
         if self.state.ready() { self.state.events.notify(); }
         Ok(())
@@ -676,6 +683,15 @@ mod tests {
         assert!(lock_ok(&provider.state.signal).is_none());
         assert!(!provider.state.ready());
         assert!(provider.state.claim_submission().is_err());
+    }
+
+    #[test]
+    fn set_usage_scenario_waits_for_advise_before_starting_pipe_worker() {
+        let obj: ComObject<WatchUnlockProvider> = ComObject::new(WatchUnlockProvider::new());
+        let provider: ICredentialProvider = obj.to_interface();
+        unsafe { provider.SetUsageScenario(CPUS_UNLOCK_WORKSTATION, 0).unwrap(); }
+        assert!(lock_ok(&obj.worker).is_none());
+        assert!(!obj.state.events.is_advised());
     }
 
     #[test]

@@ -379,6 +379,13 @@ struct Connection {
     test_peer: bool,
 }
 
+fn still_allowed_for_peer(console_peer: Option<u32>, own_disconnected: bool, console_still_ok: bool) -> bool {
+    match console_peer {
+        None => !own_disconnected,
+        Some(_) => console_still_ok,
+    }
+}
+
 impl Connection {
     fn new(pipe: PipeHandle) -> Self {
         static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -388,11 +395,14 @@ impl Connection {
     }
 
     /// A console logon screen keeps its claim only while this session stays disconnected and
-    /// that session is still the one on the physical screen.
+    /// that session is still the one on the physical screen; an own-session lock screen must also
+    /// release the pipe once this session disconnects (e.g. switch user after locking).
     fn peer_still_allowed(&self) -> bool {
+        #[cfg(test)]
+        if self.test_peer { return true; }
         match self.console_peer {
-            None => true,
-            Some(peer) => check_peer_session(peer) == Ok(PeerSession::Console),
+            None => still_allowed_for_peer(None, crate::session::current_session_disconnected(), false),
+            Some(peer) => still_allowed_for_peer(Some(peer), false, check_peer_session(peer) == Ok(PeerSession::Console)),
         }
     }
 
@@ -568,9 +578,10 @@ fn pipe_loop(tx_events: Sender<PipeEvent>, rx_cmd: Receiver<PipeCommand>) {
         let peer = connection.as_mut().unwrap();
         let mut closed = false;
         // Once this session is back on a screen (signed in at the console, or Remote Desktop
-        // reconnected), the console logon screen loses its claim and must free the single
-        // pipe instance for this session's own lock screen. Checked once a second.
-        if peer.console_peer.is_some() && last_console_check.elapsed() >= Duration::from_secs(1) {
+        // reconnected), the console logon screen loses its claim; likewise, if this session
+        // becomes disconnected after locking, its own invisible lock screen must free the pipe
+        // for the physical console logon screen. Checked once a second.
+        if peer.connected_at.is_some() && last_console_check.elapsed() >= Duration::from_secs(1) {
             last_console_check = Instant::now();
             closed = !peer.peer_still_allowed();
         }
@@ -645,6 +656,14 @@ mod tests {
         assert_eq!(peer_session_allowed(1, 2, true, Some(2), Some(true)), Err("pipe_session_mismatch"));
         assert_eq!(peer_session_allowed(1, 2, true, Some(2), None), Err("pipe_session_mismatch"));
         assert_eq!(peer_session_allowed(1, 2, true, None, Some(false)), Err("pipe_session_mismatch"));
+    }
+
+    #[test]
+    fn peer_still_allowed_releases_disconnected_own_lock_screen_and_reconnected_console() {
+        assert!(still_allowed_for_peer(None, false, false));
+        assert!(!still_allowed_for_peer(None, true, false));
+        assert!(still_allowed_for_peer(Some(2), true, true));
+        assert!(!still_allowed_for_peer(Some(2), false, false));
     }
 
     #[test]

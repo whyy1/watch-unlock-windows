@@ -39,6 +39,10 @@ struct Registration {
 pub struct Events(Mutex<Option<Registration>>);
 
 impl Events {
+    pub fn is_advised(&self) -> bool {
+        crate::lock_ok(&self.0).is_some()
+    }
+
     /// Called in the apartment that owns the supplied event interface.
     pub fn advise(&self, event: Option<&ICredentialProviderEvents>, context: usize)
         -> windows::core::Result<()>

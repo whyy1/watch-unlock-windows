@@ -127,7 +127,11 @@ pub fn current_session_locked() -> anyhow::Result<bool> {
         if !buffer.is_null() {
             WTSFreeMemory(buffer.0 as *mut core::ffi::c_void);
         }
-        result
+        match result {
+            Ok(true) => Ok(true),
+            Ok(false) | Err(_) if current_session_disconnected() => Ok(true),
+            other => other,
+        }
     }
 }
 
@@ -394,7 +398,13 @@ unsafe fn event_loop(tx: Sender<SessionEvent>) -> windows::core::Result<()> {
         Ok(()) => tracing::info!("WTS 会话锁定通知注册成功"),
         Err(error) => tracing::warn!("WTS 会话锁定通知注册失败，将依赖主动状态校准: {error}"),
     }
-    let _hpower = RegisterSuspendResumeNotification(hwnd, DEVICE_NOTIFY_WINDOW_HANDLE);
+    let _hpower = match RegisterSuspendResumeNotification(hwnd, DEVICE_NOTIFY_WINDOW_HANDLE) {
+        Ok(handle) => Some(handle),
+        Err(e) => {
+            tracing::warn!("注册睡眠恢复通知失败: {e}");
+            None
+        }
+    };
     let _display_power = match RegisterPowerSettingNotification(
         hwnd,
         &GUID_SESSION_DISPLAY_STATUS,

@@ -339,3 +339,156 @@ fn the_lid_switch_is_off_by_default_and_changes_nothing_while_off() {
     assert_eq!(lid_switch_change(true, false, true), Some(true));
     assert_eq!(lid_switch_change(true, true, false), Some(false));
 }
+
+#[test]
+fn hysteresis_band_packet_after_window_does_not_snap_held_return_back_to_start() {
+    let origin = Instant::now();
+    let device = DeviceAuthority::new(POLICY).with_return_window(Duration::from_secs(30)).with_hold_while_near(true);
+    let far = observe(&device, origin, 0, -90);
+    let returned = observe(&far.authority, origin, 1, -45).authority;
+    let still_near = observe(&returned, origin, 25_000, -50).authority;
+    // A single hysteresis-band packet (-65 dBm) after 30s must not snap the anchor back to t=1ms.
+    let dipped = observe(&still_near, origin, 32_000, -65).authority;
+    let (kept, expired) = dipped.expire_return(at(origin, 32_000));
+    assert!(!expired);
+    let back_near = observe(&kept, origin, 33_000, -50).authority;
+    assert!(back_near.authorized(at(origin, 33_000)));
+    // Missing near signals for longer than the return window still expires it.
+    let (_, gone) = back_near.expire_return(at(origin, 63_001));
+    assert!(gone);
+    // Crossing the far threshold ends it immediately.
+    let left = observe(&back_near, origin, 34_000, -85).authority;
+    assert!(left.return_at().is_none());
+}
+
+#[test]
+fn scanner_starvation_respects_armed_absence_until_user_return_cue_times_out() {
+    let s = Duration::from_secs;
+    assert!(!scanner_starved(s(59), false, None));
+    assert!(scanner_starved(s(60), false, None));
+    // While holding armed evidence (user walked away), silence alone must not drop it.
+    assert!(!scanner_starved(s(3600), true, None));
+    assert!(!scanner_starved(s(3600), true, Some(s(5))));
+    assert!(scanner_starved(s(3600), true, Some(s(6))));
+}
+
+#[test]
+fn console_hello_input_handles_multi_week_uptime_and_u32_wraparound() {
+    let origin = Instant::now();
+    let return_at = origin + Duration::from_secs(100);
+    let now = return_at + Duration::from_secs(5);
+    assert!(!monotonic_input_after(Some(return_at), return_at));
+    assert!(monotonic_input_after(Some(return_at + Duration::from_millis(1)), return_at));
+    assert!(!monotonic_input_after(Some(origin + Duration::from_secs(99)), return_at));
+    // Input 2s ago (within 5s since return) across u32 wraparound.
+    let now_tick = 1_000u32;
+    let input_tick = now_tick.wrapping_sub(2_000);
+    assert!(console_hello_input_after_return(now, return_at, now_tick, input_tick));
+    // Stale input from 26 days ago (> 2^31 ms) must NOT look newer than return_at.
+    let stale_tick = now_tick.wrapping_sub(26 * 24 * 3600 * 1000);
+    assert!(!console_hello_input_after_return(now, return_at, now_tick, stale_tick));
+    // Input 6s ago (before return_at) must not qualify.
+    assert!(!console_hello_input_after_return(now, return_at, now_tick, now_tick.wrapping_sub(6_000)));
+}
+
+#[test]
+fn multi_day_simulation_preserves_all_unlock_invariants_across_50_days() {
+    let origin = Instant::now();
+    let day = |days: u64| days * 24 * 3600 * 1000;
+    let window = Duration::from_secs(30);
+
+    // Day 0 -> Day 15: staying near or inside hysteresis band while locked never authorizes,
+    // even across idle scanner rebuilds.
+    let mut seamless = DeviceAuthority::new(POLICY).with_return_window(window).with_hold_while_near(false);
+    let mut gen = 1u64;
+    let locked_at = |g| Session { generation: g, locked: true };
+    let unlocked_at = |g| Session { generation: g, locked: false };
+
+    let mut ms = day(0);
+    for step in 0..10u64 {
+        ms += 3_600_000;
+        let rssi = if step % 2 == 0 { -50 } else { -72 };
+        let tr = seamless.observe(locked_at(gen), rssi, at(origin, ms), ms).unwrap();
+        seamless = tr.authority;
+        assert_eq!(tr.decision, Decision::None);
+        assert!(!seamless.authorized(at(origin, ms)));
+        assert!(!seamless.armed());
+    }
+    // Idle scanner rebuild after 60s of zero BLE traffic while not holding absence evidence.
+    assert!(scanner_starved(Duration::from_secs(60),
+        holding_absence_evidence(true, seamless.armed() || seamless.return_at().is_some(), seamless.departed()),
+        None));
+    seamless = seamless.invalidate(locked_at(gen), ms + 1).unwrap();
+    let tr = seamless.observe(locked_at(gen), -48, at(origin, ms + 2_000), ms + 2_000).unwrap();
+    seamless = tr.authority;
+    assert_eq!(tr.decision, Decision::None);
+
+    // Day 15: dynamic/idle lock in a quiet room (>60s silence after leaving, then 8h overnight) + seamless return.
+    ms = day(15);
+    gen += 1;
+    let left_unlocked = seamless.observe(unlocked_at(gen), -85, at(origin, ms), ms).unwrap().authority;
+    assert!(left_unlocked.departed());
+    // 5 minutes of radio silence in a quiet room before Dynamic Lock engages must preserve departed evidence.
+    let quiet_room_holding = holding_absence_evidence(false, false, left_unlocked.departed());
+    assert!(quiet_room_holding);
+    assert!(!scanner_starved(Duration::from_secs(300), quiet_room_holding, None));
+    // Dynamic Lock engages at +300s and carries departure across; overnight 8h silence still keeps armed.
+    ms += 300_000;
+    gen += 1;
+    let armed = left_unlocked.invalidate(locked_at(gen), ms).unwrap().arm_departed();
+    assert!(armed.armed());
+    let locked_holding = holding_absence_evidence(true, armed.armed() || armed.return_at().is_some(), armed.departed());
+    assert!(!scanner_starved(Duration::from_secs(8 * 3600), locked_holding, None));
+    // Seamless return after 8h unlocks at once, expires after 30s if not submitted, and allows only once per lock.
+    ms += 8 * 3600 * 1000;
+    let returned = armed.observe(locked_at(gen), -52, at(origin, ms), ms).unwrap();
+    assert_eq!(returned.decision, Decision::ReturnUnlock);
+    assert!(returned.authority.authorized(at(origin, ms)));
+    // With seamless unlock on (hold_while_near=false), staying near >30s without LogonUI still respects return_window.
+    let still_near_later = returned.authority.observe(locked_at(gen), -50, at(origin, ms + 31_000), ms + 31_000).unwrap().authority;
+    let (_, expired_seamless) = still_near_later.expire_return(at(origin, ms + 31_000));
+    assert!(expired_seamless);
+    // Fresh leave + return submits once and cannot submit twice in the same lock cycle.
+    let re_armed = still_near_later.observe(locked_at(gen), -88, at(origin, ms + 32_000), ms + 32_000).unwrap().authority;
+    let second_ret = re_armed.observe(locked_at(gen), -49, at(origin, ms + 33_000), ms + 33_000).unwrap();
+    assert_eq!(second_ret.decision, Decision::ReturnUnlock);
+    let (gate, submit1) = SubmissionGate::default().reserve(ready(), second_ret.authority.authorized(at(origin, ms + 33_000)));
+    assert!(submit1);
+    let consumed = second_ret.authority.consume_submission();
+    let (_, submit2) = gate.reserve(ready(), consumed.authorized(at(origin, ms + 33_100)));
+    assert!(!submit2);
+
+    // Day 26 (> 2^31 ms) & Day 50 (> 2^32 ms): manual-input mode (hold_while_near = true).
+    for milestone_day in [26u64, 50u64] {
+        ms = day(milestone_day);
+        gen += 1;
+        let manual = DeviceAuthority::new(POLICY).with_return_window(window).with_hold_while_near(true);
+        let far = manual.observe(locked_at(gen), -86, at(origin, ms), ms).unwrap().authority;
+        ms += 600_000;
+        let ret = far.observe(locked_at(gen), -50, at(origin, ms), ms).unwrap();
+        assert_eq!(ret.decision, Decision::ReturnUnlock);
+        let ret_at = ret.authority.return_at().unwrap();
+        // Stale input from 26 days ago (simulated with GetTickCount wrapping) or prior input cannot unlock.
+        let now_tick = (ms as u32).wrapping_add(500);
+        let stale_tick = now_tick.wrapping_sub(26 * 24 * 3600 * 1000);
+        assert!(!console_hello_input_after_return(at(origin, ms + 500), ret_at, now_tick, stale_tick));
+        assert!(!monotonic_input_after(Some(at(origin, ms - 10)), ret_at));
+        // Staying near for 5 minutes with hysteresis dips (-68 dBm) keeps return alive for input.
+        let mut cur = ret.authority;
+        for sec in 1..=300u64 {
+            let t = ms + sec * 1_000;
+            let rssi = if sec % 35 == 0 { -68 } else { -50 };
+            cur = cur.observe(locked_at(gen), rssi, at(origin, t), t).unwrap().authority;
+            let (kept, exp) = cur.expire_return(at(origin, t));
+            assert!(!exp);
+            cur = kept;
+        }
+        let input_at = Some(at(origin, ms + 300_500));
+        assert!(cur.authorized(at(origin, ms + 300_500)));
+        assert!(monotonic_input_after(input_at, cur.return_at().unwrap()));
+    }
+
+    // Starved scanner while armed: a return cue (wake/input/hello) triggers rebuild after 6s so re-walk recovers.
+    assert!(!scanner_starved(Duration::from_secs(7200), true, Some(Duration::from_secs(5))));
+    assert!(scanner_starved(Duration::from_secs(7200), true, Some(Duration::from_secs(6))));
+}

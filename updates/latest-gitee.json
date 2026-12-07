@@ -1,11 +1,11 @@
 {
-    "version":  "0.2.10",
-    "notes":  "- 修复：远程桌面断开或切换用户后，回到电脑前无法用手表解锁。\n- 修复：推送 API 地址只填到端口时通知发送失败，现已自动补全 /push。\n- 修复：推送 API 地址中含有设备密钥时，密钥随地址明文保存；现在保存时会自动去掉。\n- 修复：手表已连接但配对超时未完成时，「解锁记录」误记为“手表没有连接这台电脑”。\n- 新增：配对时 Windows 要求输入 PIN 时，配对向导提示填写手表屏幕上显示的 6 位数字。\n- 新增：推送服务器返回 404 时，提示检查推送 API 地址是否以 /push 结尾。\n- 新增：蓝牙扫描停止时，「解锁记录」会写明 Windows 报告的原因。",
-    "pub_date":  "2026-11-02T12:33:44Z",
+    "version":  "0.2.11",
+    "notes":  "- 修复：后台连续运行多天后收不到手表信号。\n- 修复：显示器关闭一段时间后，走回来不会自动解锁。\n- 修复：关闭「无感解锁」后走回来，在电脑旁停留后再操作键盘或鼠标无法解锁。\n- 修复：电脑连续运行数周未重启时，关闭「无感解锁」后无法用手表解锁。\n- 修复：先锁屏再切换用户或断开远程桌面后，回到电脑前无法用手表解锁。\n- 修复：开机时蓝牙未开启，之后打开蓝牙后台仍不工作。\n- 修复：「更新记录」中点击「检查更新」后，提示文字被弹窗遮挡。\n- 修复：「配置设备」和「绑定已配对设备」保存失败时，错误提示被弹窗遮挡。\n- 新增：「检查更新」分别提示已是最新版本和无法连接更新服务器。\n- 新增：解锁未通过 Windows 验证时，「解锁记录」提示检查账户密码。",
+    "pub_date":  "2026-12-07T15:21:04Z",
     "platforms":  {
                       "windows-x86_64":  {
-                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRQTZvTUVRUVpXVkZqN0xOY1RPSHFUOHdzbFdIaUw5Y3g0YmR6ajFZajRySXVTVW1HMmlkczNTSDh4bGtNY3cyTHpJUnE2dnRVVXJTRUJ1L0d1WTh4dEc0UktKdmNXeEF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkzNjIyODE2CWZpbGU6V2F0Y2ggVW5sb2NrXzAuMi4xMF94NjQtc2V0dXAuZXhlCXZlcnNpb246MC4yLjEwCmtCa0RnUEN1aHlvRW1kTWttVU5TTVU1QzVRNVF4ME5Ed2doVDlmd0dRZkozOTNraWYwMVBtSlNhc2lDQXVDYmljS0szOHE2Lzl4Y2dpbk0weUtMd0JnPT0K",
-                                             "url":  "https://gitee.com/why_y1/watch-unlock-windows/releases/download/v0.2.10/WatchUnlock_0.2.10_x64-setup.exe"
+                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRQTZvTUVRUVpXVkU2V1BtTWNWSEl0NWlMQVNGYkRHb0VrcHRrZnFLaEgxb3kzdnNWdmZad2EyRVZTUTVDWXhYdTZ4MVJoci9Sd20xSVhsQWVoVW5hYTFLUEFOUnhJR0E4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NjU2ODU1CWZpbGU6V2F0Y2ggVW5sb2NrXzAuMi4xMV94NjQtc2V0dXAuZXhlCXZlcnNpb246MC4yLjExCitjb1VmYWRCeHZyWkFnWXZkUldxWUh4Z01xamkyeDExTHByZjk0ckd5aURFTkZYaUFyTkcyUjNkR1lIRWRXRC9LQ012aTZzbjFsYzlDRTY3azdoOEJRPT0K",
+                                             "url":  "https://gitee.com/why_y1/watch-unlock-windows/releases/download/v0.2.11/WatchUnlock_0.2.11_x64-setup.exe"
                                          }
                   }
 }

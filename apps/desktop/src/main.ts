@@ -1,6 +1,6 @@
 import "./style.css";
 import * as bridge from "./bridge";
-import { field, openDeviceDialog, secretFields } from "./dialog";
+import { field, openDeviceDialog, secretFields, showDialogError } from "./dialog";
 import { collectSignals, patchLive } from "./live";
 import { validateDevice, validateNotifications, validatePassword } from "./validation";
 import {
@@ -118,11 +118,23 @@ function toast(message: string): void {
       () => undefined,
     );
   };
+  if (typeof element.showPopover === "function") {
+    if (!element.hasAttribute("popover")) element.setAttribute("popover", "manual");
+    try {
+      if (element.matches(":popover-open")) element.hidePopover();
+      element.showPopover();
+    } catch { /* fallback to fixed positioning */ }
+  }
   element.classList.add("visible");
   window.clearTimeout(toastTimer);
   // Long guidance, such as the wrong-password steps, needs longer than a short notice.
   toastTimer = window.setTimeout(
-    () => element.classList.remove("visible"),
+    () => {
+      element.classList.remove("visible");
+      if (typeof element.hidePopover === "function" && element.matches(":popover-open")) {
+        try { element.hidePopover(); } catch { /* ignore */ }
+      }
+    },
     Math.min(20000, Math.max(6000, message.length * 150)),
   );
 }
@@ -191,10 +203,10 @@ function bindChangelog(): void {
     if (dot) dot.hidden = !pendingUpdate && (!version || changelogSeen());
     button.classList.toggle("has-update", !!pendingUpdate);
     button.onclick = () => {
-      if (pendingUpdate) { showUpdate(pendingUpdate, toast); return; }
+      if (pendingUpdate) { showUpdate(pendingUpdate); return; }
       try { localStorage.setItem(seenKey, version); } catch { /* the dot just stays */ }
       if (dot) dot.hidden = true;
-      void showChangelog(toast);
+      void showChangelog();
     };
   });
 }
@@ -654,7 +666,8 @@ function showDevice(id?: string, name?: string | null): void {
     .addEventListener("submit", (event) => {
       event.preventDefault();
       const form = event.currentTarget as HTMLFormElement;
-      void act(async () => {
+      showDialogError(dialog, "");
+      void (async () => {
         const values = new FormData(form);
         const near = Number(field(values, "near_rssi"));
         const far = Number(field(values, "far_rssi"));
@@ -676,14 +689,18 @@ function showDevice(id?: string, name?: string | null): void {
               auto_unlock_on_return: values.has("auto_unlock_on_return"),
             },
           });
+          dialog.close();
+          await refresh();
+          render();
+          toast("设备配置已保存；这不代表已经完成系统配对。");
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "操作未完成，请检查后端。";
+          if (dialog.open) showDialogError(dialog, message);
+          else toast(message);
         } finally {
           secretFields(form);
         }
-        dialog.close();
-        await refresh();
-        render();
-        toast("设备配置已保存；这不代表已经完成系统配对。");
-      });
+      })();
     });
   dialog.querySelector<HTMLButtonElement>("#remove-device")?.addEventListener(
     "click",
@@ -694,14 +711,21 @@ function showDevice(id?: string, name?: string | null): void {
 function removeDevice(id: string, dialog?: HTMLDialogElement): void {
   const device = data.devices.find((d) => d.id === id);
   if (!device) return;
-  void act(async () => {
+  if (dialog) showDialogError(dialog, "");
+  void (async () => {
     if (!confirm(`移除「${device.name}」及其保存的身份材料？移除后要重新绑定才能解锁。`)) return;
-    await bridge.request({ op: "remove_device", id });
-    dialog?.close();
-    await refresh();
-    render();
-    toast("设备已移除。");
-  });
+    try {
+      await bridge.request({ op: "remove_device", id });
+      dialog?.close();
+      await refresh();
+      render();
+      toast("设备已移除。");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "操作未完成，请检查后端。";
+      if (dialog?.open) showDialogError(dialog, message);
+      else toast(message);
+    }
+  })();
 }
 
 function saveCredential(event: SubmitEvent): void {
@@ -819,7 +843,7 @@ if (setup?.running_installed)
     if (!update) return;
     pendingUpdate = update;
     bindChangelog();
-    showUpdate(update, toast);
+    showUpdate(update);
   });
 void loadPaired().then(refreshAddPanel);
 await bridge.subscribe(
@@ -845,16 +869,26 @@ await bridge.subscribe(
   },
 );
 
-if (bridge.native)
+function pollRefresh(allowHidden = false): void {
+  if (!bridge.native || (!allowHidden && document.hidden) || refreshing) return;
+  refreshing = true;
+  void refresh()
+    .then(() => {
+      patchLive(data, status, signals, currentPage(), showDevice, removeDevice);
+      renderBanner();
+    })
+    .finally(() => {
+      refreshing = false;
+    });
+}
+
+if (bridge.native) {
+  const onVisible = () => pollRefresh(false);
+  document.addEventListener("visibilitychange", onVisible);
+  window.addEventListener("focus", onVisible);
   window.setInterval(() => {
-    if (refreshing) return;
-    refreshing = true;
-    void refresh()
-      .then(() => {
-        patchLive(data, status, signals, currentPage(), showDevice, removeDevice);
-        renderBanner();
-      })
-      .finally(() => {
-        refreshing = false;
-      });
+    const activeTask = scanning || pairing || binding;
+    if (document.hidden && !activeTask) return;
+    pollRefresh(activeTask);
   }, 2000);
+}

@@ -18,6 +18,7 @@ export function openDeviceDialog(
     <label>返回后等待解锁界面 · 秒<input name="return_window_seconds" type="number" min="5" max="120" step="1" required value="${device?.return_window_seconds ?? 30}"/><small>走远再回来后，在这段时间内打开解锁界面且手表仍在近处，就会立即解锁。只影响判断时长，不增加扫描频率或耗电。</small></label>
     <label class="toggle-row"><input name="enabled" type="checkbox" ${device?.enabled === false ? "" : "checked"}/><span><strong>启用此设备</strong><small>停用后保留身份与配置。</small></span></label>
     <label class="toggle-row"><input name="auto_unlock_on_return" type="checkbox" ${device?.auto_unlock_on_return === false ? "" : "checked"}/><span><strong>无感解锁</strong><small>开启：锁屏后走远再回来，靠近即自动解锁。关闭：回来后需要动一下键盘或鼠标才解锁。一直待在电脑旁的锁屏不会自动解锁；无法检测手表是否锁定或佩戴。</small></span></label>
+    <div class="pairing-failure dialog-error" id="device-form-error" role="alert" hidden><p></p></div>
     <div class="form-actions">${device ? '<button type="button" class="text-button danger" id="remove-device">移除设备</button>' : ""}<span class="spacer"></span><button class="button secondary" id="cancel-dialog" type="button">取消</button><button class="button primary" type="submit">保存设备</button></div></form>`;
   dialog.showModal();
   const source = dialog.querySelector<HTMLSelectElement>('[name="identity_source"]');
@@ -59,6 +60,15 @@ function identityFields(): string {
     <label>身份导入方式<select name="identity_source"><option value="manual">手动输入 IRK</option><option value="file">CurrentUser DPAPI 密文文件</option></select></label>
     <label id="irk-field">手表 IRK<input name="irk" type="password" autocomplete="new-password" pattern="[0-9a-fA-F]{32}" maxlength="32" required placeholder="32 位十六进制身份密钥"/></label>
     <label id="identity-file-field" hidden>身份密文文件绝对路径<input name="irk_blob_path" type="password" autocomplete="new-password" maxlength="4096" disabled placeholder="粘贴 .dpapi 或 .blob 文件的完整路径"/><small>文件必须由当前 Windows 账户加密，解密后恰好为 16 字节。路径仅用于本次导入，不写入设备配置或日志。</small></label>`;
+}
+
+export function showDialogError(dialog: HTMLDialogElement, message: string): void {
+  const box = dialog.querySelector<HTMLElement>("#device-form-error");
+  if (!box) return;
+  const text = box.querySelector<HTMLElement>("p");
+  if (text) text.textContent = message;
+  box.hidden = !message;
+  if (message) box.scrollIntoView({ block: "nearest" });
 }
 
 export function secretFields(form: HTMLFormElement): void {

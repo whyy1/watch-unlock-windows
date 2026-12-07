@@ -20,9 +20,51 @@ pub(super) fn accepts_signal(
 }
 
 /// Whether keyboard or mouse input happened after tick `since`. Tick counts wrap after
-/// ~49 days; the signed difference stays correct across the wrap.
+/// ~49 days; the signed difference stays correct across the wrap within 24.85 days.
+#[cfg(test)]
 pub(super) fn input_after(last_input: Option<u32>, since: u32) -> bool {
     last_input.is_some_and(|last| (last.wrapping_sub(since) as i32) > 0)
+}
+
+const MAX_CONSOLE_INPUT_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
+
+pub(super) fn monotonic_input_after(input_at: Option<Instant>, return_at: Instant) -> bool {
+    input_at.is_some_and(|at| at > return_at)
+}
+
+pub(super) fn console_hello_input_after_return(
+    now: Instant,
+    return_at: Instant,
+    now_tick: u32,
+    input_tick: u32,
+) -> bool {
+    let Some(since_return) = now.checked_duration_since(return_at) else { return false; };
+    if since_return > MAX_CONSOLE_INPUT_WINDOW {
+        return false;
+    }
+    let input_age = Duration::from_millis(u64::from(now_tick.wrapping_sub(input_tick)));
+    input_age < since_return
+}
+
+pub(super) const SCANNER_IDLE_STALE: Duration = Duration::from_secs(60);
+pub(super) const SCANNER_WAKE_PROBE: Duration = Duration::from_secs(6);
+
+pub(super) fn holding_absence_evidence(locked: bool, armed_or_returned: bool, departed: bool) -> bool {
+    if locked { armed_or_returned } else { departed }
+}
+
+pub(super) fn scanner_starved(
+    since_last_ble: Duration,
+    holding_evidence: bool,
+    since_return_cue: Option<Duration>,
+) -> bool {
+    if since_last_ble < SCANNER_IDLE_STALE {
+        return false;
+    }
+    if !holding_evidence {
+        return true;
+    }
+    since_return_cue.is_some_and(|elapsed| elapsed >= SCANNER_WAKE_PROBE)
 }
 
 /// Whether closing the lid stops scanning. With the switch off (the default) it does, exactly
@@ -81,11 +123,11 @@ pub(super) struct DeviceAuthority {
     state: DeviceState,
     last_signal: Option<(Instant, i16)>,
     return_at: Option<Instant>,
+    last_near_at: Option<Instant>,
     /// How long a far-then-near return stays usable while the logon UI appears.
     return_window: Duration,
-    /// With seamless unlock off, a return waits for keyboard or mouse input. It stays usable
-    /// while the watch keeps advertising nearby, and lapses once it has been out of range for
-    /// the return window or crosses the far threshold again.
+    /// With a return held, it stays usable while the watch keeps advertising nearby, and
+    /// lapses once it has been out of near range for the return window or crosses far again.
     hold_while_near: bool,
 }
 
@@ -102,6 +144,7 @@ impl DeviceAuthority {
             state: DeviceState::default(),
             last_signal: None,
             return_at: None,
+            last_near_at: None,
             return_window: SIGNAL_FRESH,
             hold_while_near: false,
         }
@@ -124,6 +167,7 @@ impl DeviceAuthority {
             state,
             last_signal: None,
             return_at: None,
+            last_near_at: None,
             ..self.clone()
         })
     }
@@ -146,21 +190,38 @@ impl DeviceAuthority {
         // Leaving again while a return waits for the logon UI discards that return, so this far
         // signal re-arms and only the next return can authorize.
         let base = if self.return_at.is_some() && rssi <= self.policy.far_rssi {
-            Self { state: self.state.expire_unsubmitted_return(), return_at: None, ..self.clone() }
+            Self { state: self.state.expire_unsubmitted_return(), return_at: None, last_near_at: None, ..self.clone() }
         } else {
             self.clone()
         };
         let next = base.state.step(&base.policy, session, Observation::Signal { rssi, at_ms })?;
         let crossed_far = next.state.armed() && !base.state.armed();
-        let return_at = if next.decision == Decision::ReturnUnlock { Some(received_at) } else { base.return_at };
+        let return_at = if !session.locked {
+            None
+        } else if next.decision == Decision::ReturnUnlock {
+            Some(received_at)
+        } else {
+            base.return_at
+        };
+        let last_near_at = if return_at.is_some()
+            && (next.decision == Decision::ReturnUnlock || rssi >= base.policy.near_rssi)
+        {
+            Some(received_at)
+        } else if return_at.is_none() {
+            None
+        } else {
+            base.last_near_at
+        };
         Ok(SignalTransition {
-            authority: Self { state: next.state, last_signal: Some((received_at, rssi)), return_at, ..base },
+            authority: Self { state: next.state, last_signal: Some((received_at, rssi)), return_at, last_near_at, ..base },
             decision: next.decision,
             crossed_far,
         })
     }
 
     pub fn armed(&self) -> bool { self.state.armed() }
+
+    pub fn return_at(&self) -> Option<Instant> { self.return_at }
 
     /// The last signal seen from this device, however old. Cleared whenever evidence is revoked.
     pub fn last_signal(&self) -> Option<(Instant, i16)> { self.last_signal }
@@ -184,21 +245,22 @@ impl DeviceAuthority {
     }
 
     pub fn consume_submission(&self) -> Self {
-        Self { return_at: None, ..self.clone() }
+        Self { return_at: None, last_near_at: None, ..self.clone() }
     }
 
     /// When the return window starts. A held return restarts it at every later near signal.
     fn return_anchor(&self) -> Option<Instant> {
         let at = self.return_at?;
-        Some(match self.last_signal {
-            Some((seen, rssi)) if self.hold_while_near && seen > at && rssi >= self.policy.near_rssi => seen,
-            _ => at,
-        })
+        if self.hold_while_near {
+            Some(self.last_near_at.map_or(at, |seen| seen.max(at)))
+        } else {
+            Some(at)
+        }
     }
 
     pub fn expire_return(&self, now: Instant) -> (Self, bool) {
         if self.return_anchor().is_some_and(|at| now.saturating_duration_since(at) > self.return_window) {
-            return (Self { return_at: None, state: self.state.expire_unsubmitted_return(), ..self.clone() }, true);
+            return (Self { return_at: None, last_near_at: None, state: self.state.expire_unsubmitted_return(), ..self.clone() }, true);
         }
         (self.clone(), false)
     }

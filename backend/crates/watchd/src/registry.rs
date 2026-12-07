@@ -211,14 +211,15 @@ pub fn write_json<T: Serialize + ?Sized>(name: &str, value: &T) -> Result<()> {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new().create_new(true).write(true).open(&temp)?;
         file.write_all(&serde_json::to_vec_pretty(value)?)?;
-        file.sync_all()?;
+        let durable = name != "status.json";
+        if durable { file.sync_all()?; }
         drop(file);
         let wide = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
         use std::os::windows::ffi::OsStrExt;
         let source = wide(&temp);
         let dest = wide(&dir.join(name));
-        unsafe { MoveFileExW(PCWSTR(source.as_ptr()), PCWSTR(dest.as_ptr()),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)?; }
+        let flags = if durable { MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH } else { MOVEFILE_REPLACE_EXISTING };
+        unsafe { MoveFileExW(PCWSTR(source.as_ptr()), PCWSTR(dest.as_ptr()), flags)?; }
         Ok(())
     })();
     if result.is_err() { let _ = std::fs::remove_file(temp); }

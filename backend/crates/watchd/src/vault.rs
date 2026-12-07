@@ -9,7 +9,8 @@ use anyhow::{bail, ensure, Context, Result};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, LocalFree, BOOL, HANDLE, HLOCAL};
 use windows::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
     SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows::Win32::Security::Cryptography::{
@@ -68,7 +69,7 @@ fn reject_reparse(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn private_descriptor() -> Result<PSECURITY_DESCRIPTOR> {
+fn current_user_sid_string() -> Result<String> {
     unsafe {
         let mut token = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
@@ -84,12 +85,67 @@ fn private_descriptor() -> Result<PSECURITY_DESCRIPTOR> {
         ConvertSidToStringSidW(user.User.Sid, &mut sid)?;
         let sid_text = sid.to_string();
         let _ = LocalFree(HLOCAL(sid.0.cast()));
-        let sddl: Vec<u16> = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{})", sid_text?)
-            .encode_utf16().chain(Some(0)).collect();
-        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        Ok(sid_text?)
+    }
+}
+
+fn private_descriptor() -> Result<PSECURITY_DESCRIPTOR> {
+    let sid_text = current_user_sid_string()?;
+    let sddl: Vec<u16> = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{sid_text})")
+        .encode_utf16().chain(Some(0)).collect();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()),
             SDDL_REVISION_1, &mut descriptor, None)?;
-        Ok(descriptor)
+    }
+    Ok(descriptor)
+}
+
+fn sddl_is_private(sddl: &str, user_sid: &str, is_dir: bool) -> bool {
+    let Some(first_ace) = sddl.find('(') else { return false };
+    let header = &sddl[..first_ace];
+    if !header.starts_with("D:P") || !header[3..].bytes().all(|b| matches!(b, b'A' | b'I' | b'R')) {
+        return false;
+    }
+    let mut seen_system = false;
+    let mut seen_user = false;
+    let mut rest = &sddl[first_ace..];
+    while !rest.is_empty() {
+        if !rest.starts_with('(') { return false; }
+        let Some(end) = rest.find(')') else { return false };
+        let ace = &rest[1..end];
+        rest = &rest[end + 1..];
+        let mut parts = ace.split(';');
+        let (Some(kind), Some(flags), Some(rights), Some(obj), Some(inh_obj), Some(sid), None) = (
+            parts.next(), parts.next(), parts.next(), parts.next(), parts.next(), parts.next(), parts.next(),
+        ) else { return false };
+        if kind != "A" || rights != "FA" || !obj.is_empty() || !inh_obj.is_empty() { return false; }
+        if is_dir && !(flags.contains("OI") && flags.contains("CI")) { return false; }
+        if sid == "SY" { seen_system = true; }
+        else if sid == user_sid { seen_user = true; }
+        else { return false; }
+    }
+    seen_system && seen_user
+}
+
+fn has_private_acl(path: &Path, is_dir: bool) -> bool {
+    let Ok(user_sid) = current_user_sid_string() else { return false };
+    let name = wide(path);
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        if GetNamedSecurityInfoW(PCWSTR(name.as_ptr()), SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION, None, None, None, None, &mut descriptor).is_err() {
+            return false;
+        }
+        let mut sddl = PWSTR::null();
+        let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &mut sddl, None,
+        ).is_ok();
+        let _ = LocalFree(HLOCAL(descriptor.0));
+        if !ok || sddl.is_null() { return false; }
+        let text = sddl.to_string().ok();
+        let _ = LocalFree(HLOCAL(sddl.0.cast()));
+        text.is_some_and(|text| sddl_is_private(&text, &user_sid, is_dir))
     }
 }
 
@@ -111,6 +167,9 @@ fn apply_private_acl(path: &Path, descriptor: PSECURITY_DESCRIPTOR) -> Result<()
 pub fn ensure_private_dir(dir: &Path) -> Result<()> {
     ensure!(dir.is_absolute(), "Secret directory must be absolute");
     reject_reparse(dir)?;
+    if dir.is_dir() && has_private_acl(dir, true) {
+        return Ok(());
+    }
     if let Some(parent) = dir.parent() { fs::create_dir_all(parent)?; }
     let descriptor = private_descriptor()?;
     let result = (|| {
@@ -120,7 +179,7 @@ pub fn ensure_private_dir(dir: &Path) -> Result<()> {
         let created = unsafe { CreateDirectoryW(PCWSTR(name.as_ptr()), Some(&attrs)) };
         if created.is_err() && !dir.is_dir() { bail!("Cannot create private directory"); }
         reject_reparse(dir)?;
-        apply_private_acl(dir, descriptor)
+        if has_private_acl(dir, true) { Ok(()) } else { apply_private_acl(dir, descriptor) }
     })();
     unsafe { let _ = LocalFree(HLOCAL(descriptor.0)); }
     result
@@ -131,6 +190,9 @@ pub fn ensure_private_file(path: &Path) -> Result<()> {
     ensure!(path.is_absolute(), "Private file path must be absolute");
     reject_reparse(path)?;
     ensure!(fs::symlink_metadata(path)?.is_file(), "Private path must be a regular file");
+    if has_private_acl(path, false) {
+        return Ok(());
+    }
     let descriptor = private_descriptor()?;
     let result = apply_private_acl(path, descriptor);
     unsafe { let _ = LocalFree(HLOCAL(descriptor.0)); }
@@ -266,5 +328,30 @@ mod tests {
         assert_eq!(read_limited_file(&path, 7).unwrap(), b"fixture");
         assert!(read_limited_file(&path, 6).is_err());
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn sddl_check_matches_only_protected_system_and_current_user_dacl() {
+        let sid = "S-1-5-21-100-200-300-1001";
+        assert!(sddl_is_private("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;S-1-5-21-100-200-300-1001)", sid, true));
+        assert!(sddl_is_private("D:PAI(A;;FA;;;SY)(A;;FA;;;S-1-5-21-100-200-300-1001)", sid, false));
+        assert!(!sddl_is_private("D:(A;OICI;FA;;;SY)(A;OICI;FA;;;S-1-5-21-100-200-300-1001)", sid, true));
+        assert!(!sddl_is_private("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;S-1-5-21-100-200-300-1001)(A;;FA;;;BA)", sid, true));
+        assert!(!sddl_is_private("D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-21-100-200-300-1001)", sid, true));
+    }
+
+    #[test]
+    fn private_acl_is_detected_on_real_dir_and_file() {
+        let mut random = [0u8; 16];
+        unsafe { BCryptGenRandom(None, &mut random, BCRYPT_USE_SYSTEM_PREFERRED_RNG).ok().unwrap(); }
+        let dir = std::env::temp_dir().join(format!("watch-unlock-acl-test-{}", hex::encode(random)));
+        ensure_private_dir(&dir).unwrap();
+        assert!(has_private_acl(&dir, true));
+        let file = dir.join("sample.json");
+        fs::write(&file, b"{}").unwrap();
+        ensure_private_file(&file).unwrap();
+        assert!(has_private_acl(&file, false));
+        fs::remove_file(&file).unwrap();
+        fs::remove_dir(&dir).unwrap();
     }
 }

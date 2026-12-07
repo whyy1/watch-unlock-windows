@@ -111,6 +111,7 @@ const eventNames: Record<string, string> = {
   provider_connected: "登录界面已就绪",
   provider_disconnected: "登录界面组件断开",
   unlock_blocked: "解锁被拦下",
+  unlock_not_completed: "解锁未完成",
   display_woke: "锁屏后屏幕唤醒",
   lock_screen_input: "锁屏后检测到操作",
   legacy_cleanup_failed: "旧确认数据清理失败",
@@ -148,7 +149,7 @@ export type HistoryFilter = "all" | "unlock" | "config" | "backend";
 
 const historyGroups: Record<Exclude<HistoryFilter, "all">, string[]> = {
   unlock: ["session_locked", "session_unlocked", "session_reconciled", "far_before_lock", "lock_watch_state", "far_threshold_crossed",
-    "return_detected", "return_authorization_expired", "provider_connected", "provider_disconnected", "unlock_blocked", "display_woke", "lock_screen_input", "unlock_submitted"],
+    "return_detected", "return_authorization_expired", "provider_connected", "provider_disconnected", "unlock_blocked", "unlock_not_completed", "display_woke", "lock_screen_input", "unlock_submitted"],
   config: ["device_saved", "device_removed", "credential_saved", "credential_removed",
     "notifications_saved", "settings_saved", "ui_request_failed", "notification_test", "notification_failed", "configuration_reloaded", "history_cleared",
     "pairing_completed", "pairing_failed", "pairing_advertising", "bind_failed"],
